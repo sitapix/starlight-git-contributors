@@ -1,0 +1,10 @@
+---
+import { Icon } from "@astrojs/starlight/components";
+import PageContributors from "starlight-git-contributors/PageContributors.astro";
+---
+
+<footer id="custom">
+	<PageContributors top={1} ariaLabel="Authors">
+		<Icon slot="icon" name="heart" />
+	</PageContributors>
+</footer>

@@ -6,7 +6,7 @@ import {
 	buildIntegration,
 	decideFooterAction,
 } from "./libs/plugin-internals.ts";
-import { translations } from "./translations.ts";
+import { fallbackLabel, translations } from "./translations.ts";
 
 test("plugin: factory returns a StarlightPlugin with the expected shape", () => {
 	const plugin = starlightGitContributors();
@@ -14,6 +14,21 @@ test("plugin: factory returns a StarlightPlugin with the expected shape", () => 
 	assert.ok(plugin.hooks, "hooks object is present");
 	assert.equal(typeof plugin.hooks["i18n:setup"], "function");
 	assert.equal(typeof plugin.hooks["config:setup"], "function");
+});
+
+test("plugin: validates limits before serializing config or starting Git", () => {
+	for (const value of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY]) {
+		assert.throws(() => starlightGitContributors({ top: value }), /top/);
+		assert.throws(
+			() => starlightGitContributors({ prewarmConcurrency: value }),
+			/prewarmConcurrency/,
+		);
+	}
+	assert.throws(
+		() => starlightGitContributors({ prewarmConcurrency: 0 }),
+		/prewarmConcurrency/,
+	);
+	assert.doesNotThrow(() => starlightGitContributors({ top: 0 }));
 });
 
 test("translations: every supported locale ships an ariaLabel string", () => {
@@ -60,4 +75,11 @@ test("buildIntegration: registers the documented integration name", () => {
 	assert.ok(integration.hooks, "integration exposes hooks");
 	assert.equal(typeof integration.hooks["astro:config:setup"], "function");
 	assert.equal(typeof integration.hooks["astro:build:done"], "function");
+});
+
+test("translations: use regional, base language and English fallbacks", () => {
+	assert.equal(fallbackLabel("pt-BR"), "Contribuidores da página");
+	assert.equal(fallbackLabel("fr-CA"), "Contributeurs de la page");
+	assert.equal(fallbackLabel("zh-TW"), "此頁面的貢獻者");
+	assert.equal(fallbackLabel("und"), "Page contributors");
 });

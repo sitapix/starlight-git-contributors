@@ -1,92 +1,122 @@
 ---
 title: Usage
-description: Plugin options, component props, programmatic API, failure modes.
+description: Configure contributor lists, translate labels, and access Git history from Node.js.
 ---
 
 ## Plugin options
 
-The plugin's credit line reads these. They have no effect when `overrideFooter: false`.
-
-| Option           | Type        | Default     | Description                                                                                                |
-| ---------------- | ----------- | ----------- | ---------------------------------------------------------------------------------------------------------- |
-| `overrideFooter` | `boolean`   | `true`      | Register the plugin's `Footer.astro` (default + appended credit line). Set `false` when you ship your own. |
-| `top`            | `number`    | `5`         | Max contributors per page, ordered by surviving lines descending.                                          |
-| `ignore`         | `string[]`  | `[]`        | Names or emails to exclude (case-insensitive). Useful for bots.                                            |
-| `ariaLabel`      | `string`    | `undefined` | Accessible name for the list region. Defaults to a localized i18n string.                                  |
+Pass options to `starlightGitContributors()` in your Starlight configuration.
 
 ```js
-starlight({
-  plugins: [
-    starlightGitContributors({
-      top: 3,
-      ignore: ['dependabot[bot]', 'github-actions[bot]'],
-    }),
-  ],
+starlightGitContributors({
+	top: 3,
+	ignore: ["dependabot[bot]", "github-actions[bot]"],
+	prewarmConcurrency: 4,
 });
 ```
 
-## `<PageContributors />` props
+| Option               | Default   | Effect                                                                                                          |
+| -------------------- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| `overrideFooter`     | `true`    | Add credits after the default footer. Set to `false` for a [custom footer](../demo/#custom-footer).             |
+| `top`                | `5`       | Maximum number of names. Use a non-negative integer. Zero hides the list.                                       |
+| `ignore`             | `[]`      | Omit exact names or email addresses, ignoring case, before applying `top`.                                      |
+| `ariaLabel`          | Localized | Replace the accessible group name in the automatic footer.                                                      |
+| `prewarm`            | `true`    | Read Git history for files under `src/content/docs/` at the start of a build. Set to `false` to read on demand. |
+| `prewarmConcurrency` | `8`       | Maximum number of simultaneous prewarm processes. Use a positive integer.                                       |
 
-Use these props when you ship your own Footer with `overrideFooter: false`.
+The `top`, `ignore`, and `ariaLabel` plugin options configure the automatic footer.
+Pass props directly to any manually placed component. Prewarming and translations
+also work with a custom footer.
 
-| Prop        | Type       | Default         | Description                                                                                |
-| ----------- | ---------- | --------------- | ------------------------------------------------------------------------------------------ |
-| `filePath`  | `string`   | Starlight route | Absolute path to blame. Defaults to `Astro.locals.starlightRoute.entry.filePath`.          |
-| `top`       | `number`   | `5`             | Max contributors per page, ordered by surviving lines descending.                          |
-| `ignore`    | `string[]` | `[]`            | Names or emails to exclude (case-insensitive).                                             |
-| `icon`      | `boolean`  | `true`          | Show the leading person glyph. Pass `false` to omit, or use the `icon` slot to override.   |
-| `ariaLabel` | `string`   | `undefined`     | Accessible name for the list region. Pass a localized string.                              |
-
-The component renders an inline `<span class="sgc-root">` of comma-separated names, ordered by surviving lines (most first). The icon switches between single-person and multi-people based on the count.
-
-Names come from `git blame`. The component joins them with `Intl.ListFormat` keyed off `Astro.locals.starlightRoute.lang` (default `'en'`). With placeholder names `A`, `B`, `C`: `A, B, and C` (en), `A, B und C` (de), `A、B和C` (zh), `A、B、C` (ja), `A وB وC` (ar). The icon uses `margin-inline-end` so it sits on the correct side in RTL pages.
-
-### Custom icon
-
-Set `overrideFooter: false` and pass any markup into the `icon` slot in your own Footer:
+## Component props
 
 ```astro
-<PageContributors top={5}>
-  <Icon slot="icon" name="user" />
-</PageContributors>
+---
+import PageContributors from 'starlight-git-contributors/PageContributors.astro';
+---
+
+<PageContributors top={3} ignore={['Docs Bot']} icon={false} />
 ```
 
-Or omit the icon entirely with `icon={false}`.
+| Prop        | Default      | Effect                                                                                                 |
+| ----------- | ------------ | ------------------------------------------------------------------------------------------------------ |
+| `filePath`  | Current page | Use an absolute path or a path relative to the Astro project root. Required outside a Starlight route. |
+| `top`       | `5`          | Limit how many names appear.                                                                           |
+| `ignore`    | `[]`         | Exclude names or emails, ignoring case.                                                                |
+| `icon`      | `true`       | Show a person or group icon. Replace it using the [icon slot](../demo/#custom-icon).                   |
+| `ariaLabel` | Localized    | Set the accessible name for this instance.                                                             |
 
-## Programmatic API
+You can also pass HTML attributes such as `class`, `id`, and `lang`. The component
+renders `span.sgc-root` with a decorative `.sgc-icon` and one `.sgc-name` per author.
+The automatic footer adds `.sgc-credit` to the root span and excludes the credits
+from Pagefind indexing. Empty lists produce no markup.
 
-```ts
-import {
-  contributorsForFile,
-  isShallowRepo,
-  type BlameWarningReason,
-} from 'starlight-git-contributors';
+To use the component outside Starlight, point it to a file in your checkout.
 
-const top = contributorsForFile('/abs/path/to/file.md', {
-  top: 5,
-  ignore: ['dependabot[bot]'],
-});
+```astro
+<PageContributors
+	filePath="src/content/docs/guide.md"
+	ariaLabel="Guide authors"
+/>
+```
 
-contributorsForFile(filePath, {
-  onWarning: (reason: BlameWarningReason, detail) =>
-    myLogger.warn({ reason, detail }),
-});
+## Localization
 
-if (isShallowRepo(process.cwd())) {
-  console.warn('Shallow clone, contributors may be incomplete.');
+The component formats names with `Intl.ListFormat` for the current page language.
+Each name has its own text direction for mixed left-to-right and right-to-left content.
+
+The plugin supplies the `starlightGitContributors.ariaLabel` key for Starlight’s
+built-in languages. To customize it for a language, configure
+[Starlight’s i18n collection](https://starlight.astro.build/guides/i18n/#translate-starlights-ui)
+and add the key to the language file.
+
+```json title="src/content/i18n/fr.json"
+{
+	"starlightGitContributors.ariaLabel": "Auteurs de cette page"
 }
 ```
 
-## Failure modes
+## Programmatic API
 
-`git` can fail for a page (no repo, untracked file, missing binary). The plugin handles each failure by rendering nothing and writing one `console.warn` per unique reason, so the build still completes.
+Use the package from Node.js to get the ranked data. The component displays only
+names. The returned objects also contain email addresses and line counts.
 
-| Reason (`BlameWarningReason`) | When it fires                                                                       |
-| ----------------------------- | ----------------------------------------------------------------------------------- |
-| `git-not-found`               | `git` is not on `$PATH` (e.g. a CI image without it)                                |
-| `not-a-git-repo`              | The page's file is outside any git working tree                                     |
-| `file-outside-repo`           | An explicit `filePath` prop resolves above the repo root                            |
-| `blame-failed`                | `git blame` returned non-zero (binary file, internal error)                         |
-| `shallow-repo`                | Repo is a shallow clone, history truncated                                          |
+```js
+import { contributorsForFileAsync } from "starlight-git-contributors";
 
-A module-scoped set tracks which `(reason, detail)` pairs have already warned, so each unique problem logs once per build no matter how many pages it affects.
+const authors = await contributorsForFileAsync("src/content/docs/guide.md", {
+	top: 5,
+	ignore: ["dependabot[bot]"],
+	onWarning(event) {
+		if (event.reason === "blame-failed") {
+			console.warn(event.rel, event.stderr);
+		} else {
+			console.warn(event.reason);
+		}
+	},
+});
+
+for (const { name, lines } of authors) console.log(name, lines);
+```
+
+The Node.js API resolves relative paths from the working directory. Use
+`contributorsForFile` for synchronous calls. Omit `top` to get every contributor.
+To reuse rankings between script runs, pass `cache: true` and call `flushCache()`
+after processing the files. The Starlight plugin handles this automatically.
+
+## Warnings
+
+The default handler logs each distinct warning once per process. You can pass
+your own `onWarning` function to the Node.js API. It receives one `BlameWarning`
+object with a `reason` field.
+
+| Reason              | What to check                                                      |
+| ------------------- | ------------------------------------------------------------------ |
+| `git-not-found`     | Install Git and make sure the build process can find it on `PATH`. |
+| `not-a-git-repo`    | Run the build with the source checkout available.                  |
+| `file-outside-repo` | Check whether the resolved file or symlink leaves the repository.  |
+| `blame-failed`      | Check `event.rel` and `event.stderr`. The file may be untracked.   |
+| `shallow-repo`      | [Fetch the full history](../ci/). The list may be incomplete.      |
+
+If Git cannot read a file, the component omits its credits and the rest of the site
+still builds. Starlight’s generated 404 page needs no source file.

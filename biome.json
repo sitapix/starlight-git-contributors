@@ -1,5 +1,5 @@
 {
-	"$schema": "https://biomejs.dev/schemas/2.4.15/schema.json",
+	"$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
 	"vcs": {
 		"enabled": true,
 		"clientKind": "git",
@@ -7,7 +7,7 @@
 	},
 	"files": {
 		"ignoreUnknown": false,
-		"includes": ["**", "!**/*.astro"]
+		"includes": ["**", "!!pnpm-lock.yaml"]
 	},
 	"formatter": {
 		"enabled": true,
@@ -16,13 +16,16 @@
 	"linter": {
 		"enabled": true,
 		"rules": {
-			"recommended": true,
+			"preset": "recommended",
 			"suspicious": {
 				"noExplicitAny": "error"
 			},
 			"style": {
 				"noNonNullAssertion": "error"
 			}
+		},
+		"domains": {
+			"astro": "recommended"
 		}
 	},
 	"javascript": {
@@ -36,6 +39,18 @@
 			"source": {
 				"organizeImports": "on"
 			}
+		}
+	},
+	"markdown": {
+		"parser": {
+			"frontmatter": true
+		}
+	},
+	"html": {
+		"experimentalFullSupportEnabled": true,
+		"formatter": {
+			"enabled": true,
+			"indentScriptAndStyle": true
 		}
 	}
 }

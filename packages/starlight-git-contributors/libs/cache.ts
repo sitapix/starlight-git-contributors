@@ -1,203 +1,146 @@
-import { createHash } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import {
 	existsSync,
 	mkdirSync,
 	readFileSync,
-	statSync,
+	renameSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import { gitText } from "./git.ts";
+import type { RankedContributor } from "./git-blame.ts";
 
-import { gitText, type RankedContributor } from "./git-blame.ts";
+const SCHEMA_VERSION = 3;
 
-const SCHEMA_VERSION = 2;
-
-/**
- * On-disk shape. `entries` values are `unknown`: a hand-edited or
- * partially-written cache file can land any shape under a key, so
- * `isRankedContributorArray` validates each entry on read instead of
- * trusting the top-level guard.
- */
 interface CacheFile {
 	schema: number;
 	head: string;
-	mailmap: string;
-	/** Keyed by repo-relative POSIX path so the cache survives repo moves. */
+	mailmap: string | null;
+	/** Repo-relative paths let a restored cache survive checkout directory changes. */
 	entries: Record<string, unknown>;
 }
 
 interface CacheState {
 	data: CacheFile;
 	dirty: boolean;
-	/** `null` when the cache cannot be persisted (e.g., worktree with `.git` as a file). */
 	path: string | null;
 }
 
-// Vite bundles this module twice (plugin integration + component graph),
-// giving each copy its own state. Pin the memo to a process-wide property
-// so flushes see every write. Namespace-prefixed to avoid collision.
+// The integration and the Vite-rendered component have separate module graphs.
+// Share state in this process and flush before Astro starts prerender workers.
 declare global {
-	var __starlightGitContributorsCacheMemoV2:
-		| Map<string, CacheState>
-		| undefined;
+	var __starlightGitContributorsCacheV3: Map<string, CacheState> | undefined;
 }
+globalThis.__starlightGitContributorsCacheV3 ??= new Map<string, CacheState>();
+const memo = globalThis.__starlightGitContributorsCacheV3;
 
-globalThis.__starlightGitContributorsCacheMemoV2 ??= new Map<
-	string,
-	CacheState
->();
-const memo: Map<string, CacheState> =
-	globalThis.__starlightGitContributorsCacheMemoV2;
-
-/**
- * Shell check only: schema/head/mailmap are the right primitive types
- * and `entries` is a plain object. {@link getCached} validates each
- * entry on read, so one corrupt entry can't poison the rest.
- */
-function isCacheFile(value: unknown): value is CacheFile {
-	if (typeof value !== "object" || value === null) return false;
-	if (!("schema" in value) || typeof value.schema !== "number") return false;
-	if (!("head" in value) || typeof value.head !== "string") return false;
-	if (!("mailmap" in value) || typeof value.mailmap !== "string") return false;
-	if (!("entries" in value)) return false;
-	const { entries } = value;
-	if (typeof entries !== "object" || entries === null) return false;
-	if (Array.isArray(entries)) return false;
-	return true;
-}
-
-/**
- * Deep guard for cached ranking values. Returns true only for an array
- * of `{ name: string; email: string; lines: number }`. Strings, arrays
- * of strings, or arrays of objects with wrong field types all fail.
- */
-function isRankedContributorArray(
-	value: unknown,
-): value is RankedContributor[] {
-	if (!Array.isArray(value)) return false;
-	for (const item of value) {
-		if (typeof item !== "object" || item === null) return false;
-		if (!("name" in item) || typeof item.name !== "string") return false;
-		if (!("email" in item) || typeof item.email !== "string") return false;
-		if (!("lines" in item) || typeof item.lines !== "number") return false;
-	}
-	return true;
-}
-
-function resolveCachePath(repoRoot: string): string | null {
-	// `git worktree` makes `.git` a file (gitdir pointer) instead of a directory.
-	// Skip persistence in that case rather than try to follow the pointer.
+function digest(path: string): string | null {
 	try {
-		const stats = statSync(join(repoRoot, ".git"));
-		if (!stats.isDirectory()) return null;
+		return hash("sha256", readFileSync(path));
 	} catch {
 		return null;
 	}
-	return join(
-		repoRoot,
-		".git",
-		"info",
-		`starlight-git-contributors.v${SCHEMA_VERSION}.json`,
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isCacheFile(value: unknown): value is CacheFile {
+	return (
+		isRecord(value) &&
+		value.schema === SCHEMA_VERSION &&
+		typeof value.head === "string" &&
+		/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value.head) &&
+		(typeof value.mailmap === "string" || value.mailmap === null) &&
+		isRecord(value.entries)
 	);
 }
 
-function mailmapHash(repoRoot: string): string {
-	let content = "";
+function readCacheFile(path: string): CacheFile | null {
 	try {
-		content = readFileSync(join(repoRoot, ".mailmap"), "utf8");
+		const data: unknown = JSON.parse(readFileSync(path, "utf8"));
+		return isCacheFile(data) ? data : null;
 	} catch {
-		// No mailmap file: hash the empty string, which is stable.
+		return null;
 	}
-	return createHash("sha1").update(content).digest("hex").slice(0, 16);
 }
 
-/**
- * Repo-relative POSIX-style key. Storing relative paths (instead of
- * absolute) keeps the cache valid when the repo gets cloned to a
- * different directory: CI cache restores, Docker bind-mount changes,
- * developer re-clones under a different name.
- */
+function isRanking(value: unknown): value is RankedContributor[] {
+	return (
+		Array.isArray(value) &&
+		value.every(
+			(item) =>
+				isRecord(item) &&
+				typeof item.name === "string" &&
+				typeof item.email === "string" &&
+				typeof item.lines === "number" &&
+				Number.isSafeInteger(item.lines) &&
+				item.lines > 0,
+		)
+	);
+}
+
 function relKey(repoRoot: string, absFile: string): string {
 	return relative(repoRoot, absFile).replaceAll(sep, "/");
 }
 
-function load(repoRoot: string): CacheState {
+function getCacheState(repoRoot: string): CacheState {
 	const existing = memo.get(repoRoot);
 	if (existing) return existing;
 
-	const currentHead = gitText(repoRoot, ["rev-parse", "HEAD"]) ?? "";
-	const currentMailmap = mailmapHash(repoRoot);
-	const path = resolveCachePath(repoRoot);
-	const blank: CacheState = {
+	const state = loadCache(repoRoot);
+	memo.set(repoRoot, state);
+	return state;
+}
+
+function loadCache(repoRoot: string): CacheState {
+	const gitDir = join(repoRoot, ".git");
+	// Worktrees may have a .git file. Never reuse incomplete history from a
+	// shallow clone after the clone is deepened, even when HEAD stays put.
+	const persist =
+		existsSync(join(gitDir, "HEAD")) && !existsSync(join(gitDir, "shallow"));
+	const head = persist ? gitText(repoRoot, ["rev-parse", "HEAD"]) : null;
+	const state: CacheState = {
 		data: {
 			schema: SCHEMA_VERSION,
-			head: currentHead,
-			mailmap: currentMailmap,
-			entries: {},
+			head: head ?? "",
+			mailmap: digest(join(repoRoot, ".mailmap")),
+			entries: Object.create(null),
 		},
 		dirty: false,
-		path,
+		path: head
+			? join(
+					gitDir,
+					"info",
+					`starlight-git-contributors.v${SCHEMA_VERSION}.json`,
+				)
+			: null,
 	};
+	if (!state.path) return state;
 
-	if (path === null) {
-		memo.set(repoRoot, blank);
-		return blank;
-	}
+	const stored = readCacheFile(state.path);
+	if (!stored || stored.mailmap !== state.data.mailmap) return state;
 
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(readFileSync(path, "utf8"));
-	} catch {
-		// Missing file or corrupt JSON: fall back to a blank cache.
-		memo.set(repoRoot, blank);
-		return blank;
+	if (stored.head !== head) {
+		// A revert can leave identical file contents with different authors.
+		// Include both sides of rewritten history. NUL delimiters preserve
+		// Unicode, whitespace and newlines in paths without Git quoting.
+		const touched = gitText(repoRoot, [
+			"log",
+			"--format=",
+			"--name-only",
+			"-z",
+			"--no-renames",
+			`${stored.head}...${head}`,
+			"--",
+		]);
+		if (touched === null) return state;
+		for (const file of touched.split("\0")) delete stored.entries[file];
+		state.dirty = true;
 	}
-
-	if (!isCacheFile(parsed)) {
-		// Valid JSON of unexpected shape (e.g., schema drift, hand-edit gone wrong).
-		memo.set(repoRoot, blank);
-		return blank;
-	}
-	const stored = parsed;
-
-	if (stored.schema !== SCHEMA_VERSION || stored.mailmap !== currentMailmap) {
-		memo.set(repoRoot, blank);
-		return blank;
-	}
-
-	if (stored.head === currentHead) {
-		const state: CacheState = {
-			data: { ...blank.data, head: stored.head, entries: stored.entries },
-			dirty: false,
-			path,
-		};
-		memo.set(repoRoot, state);
-		return state;
-	}
-
-	// HEAD moved: keep entries for files unchanged between the stored HEAD
-	// and the current HEAD. Anything diffed (modify/add/delete/rename) gets
-	// re-blamed on next access. `git diff --name-only` emits repo-relative
-	// POSIX paths, matching our entry keys.
-	const diff = gitText(repoRoot, [
-		"diff",
-		"--name-only",
-		`${stored.head}..HEAD`,
-	]);
-	if (diff === null) {
-		memo.set(repoRoot, blank);
-		return blank;
-	}
-	const changed = new Set(diff.split("\n").filter(Boolean));
-	const reused = Object.fromEntries(
-		Object.entries(stored.entries).filter(([relPath]) => !changed.has(relPath)),
-	);
-	const state: CacheState = {
-		data: { ...blank.data, entries: reused },
-		dirty: true,
-		path,
-	};
-	memo.set(repoRoot, state);
+	state.data.entries = stored.entries;
 	return state;
 }
 
@@ -205,12 +148,17 @@ export function getCached(
 	repoRoot: string,
 	absFilePath: string,
 ): RankedContributor[] | undefined {
-	const entry = load(repoRoot).data.entries[relKey(repoRoot, absFilePath)];
-	// load()'s shell check only knows `entries` is an object. A
-	// hand-edited or schema-drifted cache can land strings, nested
-	// objects, or arrays of wrong shape under a key. Treat any
-	// non-conforming entry as a miss and let `git blame` rebuild it.
-	return isRankedContributorArray(entry) ? entry : undefined;
+	const { entries } = getCacheState(repoRoot).data;
+	const entry = entries[relKey(repoRoot, absFilePath)];
+	// Blame reads the working tree, so HEAD alone cannot identify the input.
+	if (
+		!isRecord(entry) ||
+		typeof entry.digest !== "string" ||
+		!isRanking(entry.ranking) ||
+		entry.digest !== digest(absFilePath)
+	)
+		return undefined;
+	return entry.ranking;
 }
 
 export function setCached(
@@ -218,46 +166,41 @@ export function setCached(
 	absFilePath: string,
 	value: RankedContributor[],
 ): void {
-	const state = load(repoRoot);
-	state.data.entries[relKey(repoRoot, absFilePath)] = value;
+	const fingerprint = digest(absFilePath);
+	if (!fingerprint) return;
+	const state = getCacheState(repoRoot);
+	state.data.entries[relKey(repoRoot, absFilePath)] = {
+		digest: fingerprint,
+		ranking: value,
+	};
 	state.dirty = true;
 }
 
-/**
- * Persist any dirty caches to disk. Called from the plugin's
- * `astro:build:done` hook so cold builds batch their writes instead of
- * rewriting the JSON file per page. Safe to call multiple times.
- *
- * Prunes entries for files that no longer exist in the working tree.
- * Uncommitted deletions don't show up in `git diff`, so without this
- * pruning step the cache accumulates stale entries.
- */
+/** Batch writes and replace the file atomically so parallel readers always see valid JSON. */
 export function flushCache(): void {
 	for (const [repoRoot, state] of memo) {
-		if (!state.dirty || state.path === null) continue;
+		if (!state.dirty || !state.path) continue;
+		const temp = `${state.path}.${randomUUID()}.tmp`;
 		try {
-			state.data.entries = pruneMissing(repoRoot, state.data.entries);
+			for (const file of Object.keys(state.data.entries)) {
+				if (!existsSync(join(repoRoot, file))) delete state.data.entries[file];
+			}
 			mkdirSync(dirname(state.path), { recursive: true });
-			writeFileSync(state.path, JSON.stringify(state.data));
+			writeFileSync(temp, JSON.stringify(state.data), { mode: 0o600 });
+			renameSync(temp, state.path);
 			state.dirty = false;
 		} catch {
-			// Cache is a build-time optimization; failure to persist is fine.
+			// Read-only checkouts and concurrent cleanups must not break builds.
+			try {
+				rmSync(temp, { force: true });
+			} catch {
+				// Best effort only.
+			}
 		}
 	}
 }
 
-function pruneMissing(
-	repoRoot: string,
-	entries: Record<string, unknown>,
-): Record<string, unknown> {
-	const kept: Record<string, unknown> = {};
-	for (const [rel, value] of Object.entries(entries)) {
-		if (existsSync(join(repoRoot, rel))) kept[rel] = value;
-	}
-	return kept;
-}
-
-/** Test-only: reset module state between fixtures. */
-export function _resetCacheForTests(): void {
+/** Start a fresh build, including when Astro is invoked twice in one process. */
+export function resetCache(): void {
 	memo.clear();
 }

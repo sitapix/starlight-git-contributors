@@ -1,6 +1,7 @@
 {
 	"compilerOptions": {
 		"target": "ESNext",
+		"types": ["node", "astro/client", "@astrojs/starlight"],
 		"module": "ESNext",
 		"moduleResolution": "Bundler",
 		"allowImportingTsExtensions": true,
@@ -22,6 +23,7 @@
 	},
 	"include": [
 		"index.ts",
+		"*.test.ts",
 		"translations.ts",
 		"virtual.d.ts",
 		"env.d.ts",

@@ -4,13 +4,17 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"dev": "astro dev",
-		"build": "astro check && astro build",
+		"dev": "pnpm --filter starlight-git-contributors build && astro dev",
+		"build": "pnpm --filter starlight-git-contributors build && astro check && astro build",
 		"preview": "astro preview"
 	},
 	"dependencies": {
-		"@astrojs/starlight": "^0.39.0",
-		"astro": "^6.0.0",
+		"@astrojs/starlight": "^0.43.3",
+		"astro": "^7.5.2",
 		"starlight-git-contributors": "workspace:*"
+	},
+	"devDependencies": {
+		"@astrojs/check": "^0.9.12",
+		"typescript": "~6.0.3"
 	}
 }

@@ -1,5 +1,10 @@
 {
 	"extends": "astro/tsconfigs/strict",
-	"include": [".astro/types.d.ts", "**/*"],
+	"include": [
+		".astro/types.d.ts",
+		"**/*",
+		"../packages/starlight-git-contributors/virtual.d.ts",
+		"../packages/starlight-git-contributors/**/*.astro"
+	],
 	"exclude": ["dist"]
 }

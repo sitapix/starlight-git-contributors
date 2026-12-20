@@ -2,7 +2,9 @@
 
 [![npm](https://img.shields.io/npm/v/starlight-git-contributors.svg)](https://www.npmjs.com/package/starlight-git-contributors) [![license](https://img.shields.io/npm/l/starlight-git-contributors.svg)](https://github.com/sitapix/starlight-git-contributors/blob/main/LICENSE)
 
-A [Starlight](https://starlight.astro.build) plugin that lists each page's contributors from local `git blame`. Works on any host (GitHub, GitLab, Codeberg, Gitea, self-hosted, or none) without an API token or rate limit.
+Show who contributed to each [Starlight](https://starlight.astro.build) page. The plugin reads local `git blame` data and displays names below the default footer. It works offline, with any Git host, without API tokens or client-side JavaScript.
+
+[Documentation](https://sitapix.github.io/starlight-git-contributors/) · [Live examples](https://sitapix.github.io/starlight-git-contributors/demo/) · [CI setup](https://sitapix.github.io/starlight-git-contributors/ci/)
 
 ## Install
 
@@ -10,121 +12,129 @@ A [Starlight](https://starlight.astro.build) plugin that lists each page's contr
 npm install starlight-git-contributors
 ```
 
+Add the plugin to your existing Starlight configuration.
+
 ```js
 // astro.config.mjs
-import starlight from '@astrojs/starlight';
-import starlightGitContributors from 'starlight-git-contributors';
+import { defineConfig } from "astro/config";
+import starlight from "@astrojs/starlight";
+import starlightGitContributors from "starlight-git-contributors";
 
 export default defineConfig({
-  integrations: [starlight({ title: 'My Docs', plugins: [starlightGitContributors()] })],
+	integrations: [
+		starlight({
+			title: "My Docs",
+			plugins: [starlightGitContributors()],
+		}),
+	],
 });
 ```
 
-The plugin auto-wires `components.Footer` to append a credit line under each page's pagination, ranked by surviving blame lines.
+The plugin ranks authors by the number of their lines still in the file.
+It follows renames, ignores whitespace-only changes, and skips uncommitted lines.
+A page with no matching contributors has no credit line.
+
+**Compatibility.** The plugin supports Astro 6 with Starlight 0.39–0.40 and Astro 7 with Starlight 0.41–0.43. Use compatible framework versions and the Node.js version required by Astro. The current docs build uses Astro 7.5.2, Starlight 0.43.3, and Node.js 22.23.4 or newer. Git must be on `PATH` where the page is rendered.
+
+Already using 0.2? The plugin and component imports are unchanged. The automatic credit now uses one `span.sgc-root.sgc-credit` instead of a wrapper paragraph. Target `.sgc-credit` directly in custom CSS.
 
 ## Plugin options
 
-| Option                | Type        | Default     | Description                                           |
-| --------------------- | ----------- | ----------- | ----------------------------------------------------- |
-| `overrideFooter`      | `boolean`   | `true`      | Auto-wire the Footer. `false` if you ship your own.   |
-| `top`                 | `number`    | `5`         | Max contributors per page.                            |
-| `ignore`              | `string[]`  | `[]`        | Names/emails to exclude (case-insensitive). For bots. |
-| `ariaLabel`           | `string`    | localized   | Accessible name for the list region.                  |
-| `prewarm`             | `boolean`   | `true`      | Pre-blame content in parallel at `astro build`.       |
-| `prewarmConcurrency`  | `number`    | `8`         | Max parallel `git blame` processes during prewarm.    |
-
 ```js
-starlightGitContributors({ top: 3, ignore: ['dependabot[bot]'] })
+starlightGitContributors({ top: 3, ignore: ["dependabot[bot]"] });
 ```
 
-## Already shipping a custom Footer?
+| Option               | Default   | Description                                                               |
+| -------------------- | --------- | ------------------------------------------------------------------------- |
+| `overrideFooter`     | `true`    | Add credits below the default Starlight footer.                           |
+| `top`                | `5`       | Maximum contributor count, a non-negative integer. Zero hides the list.   |
+| `ignore`             | `[]`      | Exclude exact names or emails, ignoring case, before applying the limit.  |
+| `ariaLabel`          | Localized | Accessible name of the contributor group.                                 |
+| `prewarm`            | `true`    | Read Git history for Starlight docs in parallel during builds.            |
+| `prewarmConcurrency` | `8`       | Maximum simultaneous Git processes during prewarming, a positive integer. |
 
-Pass `overrideFooter: false` and import the component yourself:
+## Custom footer
+
+The plugin preserves an existing `components.Footer` and warns about the conflict. Set `overrideFooter: false` to silence the warning and render the component in your footer.
 
 ```astro
 ---
 // src/overrides/Footer.astro
 import Default from '@astrojs/starlight/components/Footer.astro';
+import { Icon } from '@astrojs/starlight/components';
 import PageContributors from 'starlight-git-contributors/PageContributors.astro';
 ---
+
 <Default><slot /></Default>
-<p><PageContributors top={5} /></p>
+<PageContributors top={3} ignore={['Docs Bot']}>
+	<Icon slot="icon" name="heart" />
+</PageContributors>
 ```
 
-Without `overrideFooter: false`, the plugin detects the conflict and logs one warning.
+### Component props
 
-## `<PageContributors />` props
+A manually placed component takes its own `top`, `ignore`, and `ariaLabel` props with the same defaults as the plugin. The `icon` prop defaults to `true`. Pass `icon={false}` to hide it or use the `icon` slot to replace it.
 
-| Prop        | Type       | Default         | Description                                                              |
-| ----------- | ---------- | --------------- | ------------------------------------------------------------------------ |
-| `filePath`  | `string`   | Starlight route | Absolute path to blame. Defaults to the current page's source file.      |
-| `top`       | `number`   | `5`             | Max contributors per page.                                               |
-| `ignore`    | `string[]` | `[]`            | Names or emails to exclude.                                              |
-| `icon`      | `boolean`  | `true`          | Show the person glyph. `false` to omit, or use the `icon` slot.          |
-| `ariaLabel` | `string`   | `undefined`     | Accessible name. Localize yourself; the component does not translate it. |
-
-Renders `<span class="sgc-root">` of comma-separated `<span class="sgc-name">` entries, joined via `Intl.ListFormat` for the page locale. Data-only; style with CSS. The icon switches between single/multi-person based on count; replace via slot:
+The `filePath` prop defaults to the current Starlight entry. On a standalone Astro page, pass an absolute path or a path relative to the Astro project root.
 
 ```astro
-<PageContributors top={5}><Icon slot="icon" name="user" /></PageContributors>
+<PageContributors filePath="src/content/docs/guide.md" icon={false} />
 ```
 
-`ariaLabel` ships translations for `en`, `fr`, `de`, `es`, `pt-BR`, `ja`, `zh-CN`, `ar`. Override or add via `starlightGitContributors.ariaLabel` in your i18n collection.
+The component forwards HTML attributes to `span.sgc-root`. Style `.sgc-icon` and `.sgc-name` with CSS. Names are joined with `Intl.ListFormat` for the page language. The plugin supplies accessible labels for Starlight’s built-in UI languages. Override `starlightGitContributors.ariaLabel` in your [i18n collection](https://starlight.astro.build/guides/i18n/).
 
-## CI
+## CI and author identities
 
-Most CI runners shallow-clone, which under-reports authors. The plugin warns once when it sees a shallow clone. Fix:
+Fetch the whole history to avoid crediting all lines to the oldest visible commit. The plugin warns when it detects a shallow clone.
 
-- **GitHub Actions:** `with: { fetch-depth: 0 }` on `actions/checkout`
-- **GitLab CI:** `GIT_DEPTH: 0`
-- **Bitbucket Pipelines:** `clone: depth: full`
+- Use `fetch-depth: 0` on `actions/checkout` for GitHub Actions.
+- Set `GIT_DEPTH: 0` for GitLab CI.
+- Set `clone: depth: full` in Bitbucket Pipelines.
 
-## Mailmap
+If a person commits under multiple identities, add a `.mailmap` file to the repository root.
 
-If contributors commit under multiple emails or names, add `.mailmap` to the repo root:
-
-```
+```text
 Jane Doe <jane@example.com> <jane@oldcompany.com>
 ```
 
-Git resolves these to the canonical identity.
+The plugin runs `git blame --line-porcelain --follow -w -- <relative-path>`.
+During builds, it scans Markdown, MDX and Markdoc files in Starlight’s docs directory and caches unfiltered rankings under `.git/info/` in full checkouts. The cache includes email addresses. Keep it private. Only names are rendered in HTML.
 
-## Programmatic API
+The plugin checks file contents, Git history and `.mailmap` before reusing saved rankings. Dev mode reads Git on demand. Missing Git, untracked pages and other lookup failures produce a warning and an empty list.
 
-```ts
-import { contributorsForFile, isShallowRepo, type BlameWarning } from 'starlight-git-contributors';
+## Node.js API
 
-const top = contributorsForFile('/abs/path/to/file.md', { top: 5 });
-// → [{ name, email, lines }, …]
+```js
+import { contributorsForFileAsync } from "starlight-git-contributors";
+
+const authors = await contributorsForFileAsync("src/content/docs/guide.md", {
+	top: 5,
+	onWarning(event) {
+		console.warn(event.reason);
+	},
+});
+
+for (const { name, lines } of authors) console.log(name, lines);
 ```
 
-Also exported: `contributorsForFileAsync`, `runBlame`/`runBlameAsync`, `prewarmCache`, `parseBlamePorcelain`, `rankContributors`, `consoleWarnOnce`. `BlameWarning` is a discriminated union; switch on `event.reason` for per-case fields.
+Use `contributorsForFile` for synchronous calls. Both return ranked objects with `name`, `email`, and `lines`. Omit `top` to include everyone. Relative paths in Node.js resolve from the working directory.
 
-## Failure modes
+The package also exports `runBlame`, `runBlameAsync`, `parseBlamePorcelain`, `rankContributors`, `isShallowRepo`, `prewarmCache`, `flushCache`, and `consoleWarnOnce`. [Read about structured warnings](https://sitapix.github.io/starlight-git-contributors/usage/#warnings) and the `BlameWarning` type.
 
-`git` can fail (no repo, untracked file, missing binary). The component renders nothing; one `console.warn` per unique problem per build.
+## Development
 
-| `BlameWarning.reason` | When                                              |
-| --------------------- | ------------------------------------------------- |
-| `git-not-found`       | `git` not on `$PATH`                              |
-| `not-a-git-repo`      | File outside any git working tree                 |
-| `file-outside-repo`   | Explicit `filePath` resolves above the repo root  |
-| `blame-failed`        | `git blame` returned non-zero (stderr included)   |
-| `shallow-repo`        | Repo is a shallow clone                           |
-
-## How it works
+Use the pnpm version in the root `package.json`. Run `pnpm install` and `pnpm dev:docs` from the repository root. Run `pnpm build` after changing plugin TypeScript to refresh the compiled package during development.
 
 ```sh
-git blame --line-porcelain --follow -w -- <relative-path>
+pnpm check:ci
+pnpm typecheck
+pnpm test
+pnpm test:integration
+pnpm test:integration --legacy
+pnpm build:docs
 ```
 
-Surviving lines per author, top N. `--follow` tracks renames; `-w` ignores whitespace; uncommitted lines don't count.
-
-During `astro build`, the plugin blames every content file in parallel (8 workers) and caches the result under `.git/info/`. Rebuilds skip unchanged files. `.mailmap` changes drop the cache. `astro dev` blames on demand.
-
-## Requirements
-
-`git` on `$PATH` · Node ≥ 22.12.0 · Astro ≥ 6.0.0 · Starlight ≥ 0.39.0
+The integration tests build sites from a packed tarball. The legacy test installs Astro 6 and Starlight 0.39 in a temporary directory.
 
 ## License
 

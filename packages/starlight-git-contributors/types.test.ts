@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { test } from "node:test";
 import type VirtualConfig from "virtual:starlight-git-contributors/config";
 import type {
@@ -17,6 +18,7 @@ import starlightGitContributors, {
 	type consoleWarnOnce,
 	type contributorsForFile,
 	type contributorsForFileAsync,
+	type flushCache,
 	type isShallowRepo,
 	type parseBlamePorcelain,
 	type prewarmCache,
@@ -37,9 +39,7 @@ type AssertEqual<T, U> = [T] extends [U]
 		: false
 	: false;
 
-// Force evaluation of the assertion. If any of these is `false` instead of
-// `true`, `tsc` (and `node --experimental-strip-types` type-only check)
-// raises a compile error and the file fails to load.
+// These checks run under tsc. Node strips the type arguments at runtime.
 const _check = <T extends true>(_: T): void => {};
 
 // ---- BlamedLine -----------------------------------------------------------
@@ -217,6 +217,7 @@ _check<
 	AssertEqual<ReturnType<typeof parseBlamePorcelain>, readonly BlamedLine[]>
 >(true);
 _check<AssertEqual<ReturnType<typeof isShallowRepo>, boolean>>(true);
+_check<AssertEqual<typeof flushCache, () => void>>(true);
 _check<AssertEqual<ReturnType<typeof prewarmCache>, Promise<PrewarmResult>>>(
 	true,
 );
@@ -239,7 +240,21 @@ void prewarmOpts;
 const _plugin = starlightGitContributors();
 void _plugin;
 
-test("types: compile-time public API contract holds", () => {
-	// If this file loaded, every `_check` passed at compile time. The
-	// runtime assertion is just a placeholder so `node:test` sees a test.
+test("public API: named functions and the plugin factory are exported at runtime", async () => {
+	const api = await import("./index.ts");
+	for (const key of [
+		"default",
+		"consoleWarnOnce",
+		"contributorsForFile",
+		"contributorsForFileAsync",
+		"flushCache",
+		"isShallowRepo",
+		"parseBlamePorcelain",
+		"prewarmCache",
+		"rankContributors",
+		"runBlame",
+		"runBlameAsync",
+	] as const) {
+		assert.equal(typeof api[key], "function", key);
+	}
 });

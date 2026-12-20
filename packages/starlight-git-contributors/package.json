@@ -1,26 +1,23 @@
 {
 	"name": "starlight-git-contributors",
-	"version": "0.2.1",
+	"version": "0.3.0",
 	"description": "Starlight plugin that adds per-page contributor lists from local git blame. Host-agnostic (GitHub, GitLab, Codeberg, self-hosted, no remote).",
 	"type": "module",
 	"sideEffects": false,
 	"exports": {
-		".": "./index.ts",
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
 		"./PageContributors.astro": "./components/PageContributors.astro",
 		"./overrides/Footer.astro": "./overrides/Footer.astro",
 		"./package.json": "./package.json"
 	},
 	"files": [
-		"index.ts",
-		"translations.ts",
-		"virtual.d.ts",
+		"dist",
 		"components",
-		"libs/cache.ts",
-		"libs/git-blame.ts",
-		"libs/plugin-internals.ts",
-		"libs/prewarm.ts",
-		"libs/vite.ts",
 		"overrides",
+		"virtual.d.ts",
 		"README.md"
 	],
 	"keywords": [
@@ -42,11 +39,12 @@
 		"url": "https://github.com/sitapix/starlight-git-contributors/issues"
 	},
 	"devDependencies": {
-		"@astrojs/starlight": "^0.39.0",
-		"astro": "^6.0.0"
+		"@astrojs/starlight": "^0.43.3",
+		"astro": "^7.5.2"
 	},
 	"peerDependencies": {
-		"@astrojs/starlight": ">=0.39.0"
+		"@astrojs/starlight": ">=0.39.0",
+		"astro": "^6.0.0 || ^7.0.0"
 	},
 	"engines": {
 		"node": ">=22.12.0"
@@ -55,6 +53,8 @@
 		"access": "public"
 	},
 	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"prepack": "pnpm build",
 		"test": "node --test --experimental-strip-types 'libs/*.test.ts' 'index.test.ts' 'types.test.ts'"
 	}
 }

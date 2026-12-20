@@ -1,8 +1,8 @@
 import { fileURLToPath } from "node:url";
 
-import type { AstroConfig, AstroIntegration } from "astro";
+import type { AstroIntegration } from "astro";
 
-import { flushCache } from "./cache.ts";
+import { flushCache, resetCache } from "./cache.ts";
 import { prewarmCache } from "./prewarm.ts";
 import { vitePluginStarlightGitContributors } from "./vite.ts";
 
@@ -40,37 +40,36 @@ export function decideFooterAction(
 }
 
 export function buildIntegration(opts: ResolvedOptions): AstroIntegration {
-	let resolvedAstroConfig: AstroConfig | null = null;
+	let contentDir: string | undefined;
 	return {
 		name: INTEGRATION_NAME,
 		hooks: {
-			"astro:config:setup"({ updateConfig: updateAstroConfig }) {
-				updateAstroConfig({
-					vite: {
-						plugins: [
-							vitePluginStarlightGitContributors({
-								top: opts.top,
-								ignore: opts.ignore,
-								ariaLabel: opts.ariaLabel,
-							}),
-						],
-					},
+			"astro:config:setup"({ updateConfig }) {
+				const { top, ignore, ariaLabel } = opts;
+				const plugin = vitePluginStarlightGitContributors({
+					top,
+					ignore,
+					ariaLabel,
 				});
+				updateConfig({ vite: { plugins: [plugin] } });
 			},
-			"astro:config:done"({ config: astroConfig }) {
-				resolvedAstroConfig = astroConfig;
+			"astro:config:done"({ config }) {
+				contentDir = fileURLToPath(new URL("content/docs/", config.srcDir));
 			},
-			async "astro:build:start"({ logger: astroLogger }) {
-				if (!opts.prewarm || resolvedAstroConfig === null) return;
-				const contentDir = fileURLToPath(
-					new URL("content/", resolvedAstroConfig.srcDir),
-				);
+			async "astro:build:start"({ logger }) {
+				resetCache();
+				if (!opts.prewarm || !contentDir) return;
+
 				const { scanned, durationMs } = await prewarmCache({
 					contentDir,
+					skipUnderscoreFiles: true,
 					concurrency: opts.prewarmConcurrency,
 				});
+				// Parallel prerender workers have independent global objects.
+				// Make the cache available before they start rendering pages.
+				flushCache();
 				if (scanned > 0) {
-					astroLogger.info(
+					logger.info(
 						`prewarmed git blame for ${scanned} file(s) in ${durationMs}ms`,
 					);
 				}

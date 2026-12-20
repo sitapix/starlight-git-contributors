@@ -1,3 +1,9 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { devNull, tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+
 export function expectDefined<T>(
 	value: T | undefined | null,
 	message = "expected defined value",
@@ -6,23 +12,38 @@ export function expectDefined<T>(
 	return value;
 }
 
-/**
- * spawnSync options for `git` calls in tests.
- *
- * Strips `GIT_AUTHOR_*` / `GIT_COMMITTER_*` env vars inherited from the
- * parent process. Git sets those when running pre-commit hooks, and they
- * override the test's local `git config user.email` (highest precedence
- * is env vars, then local config, then global). Without this, tests run
- * from inside another commit's pre-commit hook attribute their fixture
- * commits to the outer committer instead of Alice/Bob.
- */
-export function gitTestSpawnOptions(cwd: string): {
-	cwd: string;
-	encoding: "utf8";
-	env: NodeJS.ProcessEnv;
-} {
-	const env = { ...process.env };
+export function temporaryDirectory(t: TestContext, prefix: string): string {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	return dir;
+}
+
+export type FixtureGit = (...args: string[]) => string;
+
+export function initFixtureRepo(
+	dir: string,
+	email = "alice@example.com",
+): FixtureGit {
+	const git = fixtureGit(dir);
+	git("init", "-q", "-b", "main");
+	git("config", "commit.gpgsign", "false");
+	git("config", "user.email", email);
+	git("config", "user.name", "Alice");
+	return git;
+}
+
+/** Isolate fixture commits from Git hooks and the invoking user's identity. */
+export function fixtureGit(cwd: string): FixtureGit {
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		GIT_CONFIG_GLOBAL: devNull,
+		GIT_CONFIG_NOSYSTEM: "1",
+	};
 	for (const key of [
+		"GIT_DIR",
+		"GIT_WORK_TREE",
+		"GIT_INDEX_FILE",
+		"GIT_PREFIX",
 		"GIT_AUTHOR_NAME",
 		"GIT_AUTHOR_EMAIL",
 		"GIT_COMMITTER_NAME",
@@ -32,5 +53,6 @@ export function gitTestSpawnOptions(cwd: string): {
 	]) {
 		delete env[key];
 	}
-	return { cwd, encoding: "utf8", env };
+	return (...args: string[]) =>
+		execFileSync("git", args, { cwd, encoding: "utf8", env });
 }

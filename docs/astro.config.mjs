@@ -11,7 +11,8 @@ export default defineConfig({
 		starlight({
 			title: "starlight-git-contributors",
 			description:
-				"Per-page contributor lists from local git blame. Host-agnostic.",
+				"Give contributors credit on every Starlight page using local Git history.",
+			expressiveCode: { defaultProps: { wrap: true } },
 			editLink: {
 				baseUrl:
 					"https://github.com/sitapix/starlight-git-contributors/edit/main/docs/",

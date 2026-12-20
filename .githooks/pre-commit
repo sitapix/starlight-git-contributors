@@ -2,8 +2,8 @@
 # Pre-commit hook for starlight-git-contributors.
 #
 # Wired via `git config core.hooksPath .githooks`, set automatically by the
-# root package.json `prepare` script. Runs everything CI runs except the
-# docs build (too slow for a commit hook; CI catches it).
+# root package.json `prepare` script when no existing hooks are configured.
+# CI also runs the packed-site integration tests and docs build.
 #
 # Skip in emergencies with `git commit --no-verify`, but fix the cause
 # right after.

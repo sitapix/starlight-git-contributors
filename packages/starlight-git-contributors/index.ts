@@ -5,8 +5,11 @@ import {
 	decideFooterAction,
 	type ResolvedOptions,
 } from "./libs/plugin-internals.ts";
+import { DEFAULT_CONCURRENCY } from "./libs/prewarm.ts";
 import { translations } from "./translations.ts";
 
+export { flushCache } from "./libs/cache.ts";
+export { isShallowRepo } from "./libs/git.ts";
 export type {
 	BlamedLine,
 	BlameOptions,
@@ -21,7 +24,6 @@ export {
 	consoleWarnOnce,
 	contributorsForFile,
 	contributorsForFileAsync,
-	isShallowRepo,
 	parseBlamePorcelain,
 	rankContributors,
 	runBlame,
@@ -49,7 +51,7 @@ export interface StarlightGitContributorsOptions {
 	 */
 	ariaLabel?: string;
 	/**
-	 * Pre-blame all content files in parallel during `astro build`. Speeds
+	 * Pre-blame Starlight docs in parallel during `astro build`. Speeds
 	 * up cold builds substantially on multi-page sites by replacing N
 	 * serial `git blame` calls (one per page render) with N parallel ones
 	 * during build start. Default: `true`. Skipped for `astro dev`.
@@ -62,13 +64,20 @@ export interface StarlightGitContributorsOptions {
 function resolveOptions(
 	options: StarlightGitContributorsOptions,
 ): ResolvedOptions {
+	const { top = 5, prewarmConcurrency = DEFAULT_CONCURRENCY } = options;
+	if (!Number.isSafeInteger(top) || top < 0) {
+		throw new RangeError("top must be a non-negative integer.");
+	}
+	if (!Number.isSafeInteger(prewarmConcurrency) || prewarmConcurrency < 1) {
+		throw new RangeError("prewarmConcurrency must be a positive integer.");
+	}
 	return {
 		overrideFooter: options.overrideFooter ?? true,
-		top: options.top ?? 5,
+		top,
 		ignore: options.ignore ?? [],
 		ariaLabel: options.ariaLabel,
 		prewarm: options.prewarm ?? true,
-		prewarmConcurrency: options.prewarmConcurrency ?? 8,
+		prewarmConcurrency,
 	};
 }
 

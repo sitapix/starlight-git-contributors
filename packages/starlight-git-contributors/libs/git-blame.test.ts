@@ -1,9 +1,7 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import type { BlameWarning } from "./git-blame.ts";
 import {
 	consoleWarnOnce,
@@ -14,7 +12,11 @@ import {
 	runBlame,
 	runBlameAsync,
 } from "./git-blame.ts";
-import { expectDefined, gitTestSpawnOptions } from "./test-helpers.ts";
+import {
+	expectDefined,
+	initFixtureRepo,
+	temporaryDirectory,
+} from "./test-helpers.ts";
 
 const sampleBlame = `\
 abc1234 1 1 2
@@ -149,27 +151,23 @@ filename docs/intro.md
 	assert.equal(expectDefined(lines[0]).author, "Alice");
 });
 
-test('runBlame returns null + warns "not-a-git-repo" when file lives outside any repo', () => {
-	const dir = mkdtempSync(join(tmpdir(), "sgc-test-"));
-	try {
-		const file = join(dir, "doc.md");
-		writeFileSync(file, "hello\n");
+test('runBlame returns null + warns "not-a-git-repo" when file lives outside any repo', (t) => {
+	const dir = temporaryDirectory(t, "sgc-test-");
+	const file = join(dir, "doc.md");
+	writeFileSync(file, "hello\n");
 
-		const warnings: BlameWarning[] = [];
-		const out = runBlame({
-			filePath: file,
-			onWarning: (event) => warnings.push(event),
-		});
+	const warnings: BlameWarning[] = [];
+	const out = runBlame({
+		filePath: file,
+		onWarning: (event) => warnings.push(event),
+	});
 
-		assert.equal(out, null);
-		assert.equal(warnings.length, 1);
-		const head = expectDefined(warnings[0]);
-		assert.equal(head.reason, "not-a-git-repo");
-		if (head.reason === "not-a-git-repo") {
-			assert.equal(head.filePath, file);
-		}
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
+	assert.equal(out, null);
+	assert.equal(warnings.length, 1);
+	const head = expectDefined(warnings[0]);
+	assert.equal(head.reason, "not-a-git-repo");
+	if (head.reason === "not-a-git-repo") {
+		assert.equal(head.filePath, file);
 	}
 });
 
@@ -188,20 +186,13 @@ test("runBlame never throws even when the file does not exist", () => {
  * file. The remote URL is configurable so we can prove identical
  * blame output regardless of where the repo is hosted.
  */
-function createMultiAuthorRepo(remoteUrl: string | null): {
-	dir: string;
-	filePath: string;
-} {
-	const dir = mkdtempSync(join(tmpdir(), "sgc-host-"));
-	const git = (...args: string[]) =>
-		spawnSync("git", args, gitTestSpawnOptions(dir));
-
-	git("init", "-q", "-b", "main");
-	git("config", "commit.gpgsign", "false");
+function createMultiAuthorPage(
+	t: TestContext,
+	remoteUrl: string | null,
+): string {
+	const dir = temporaryDirectory(t, "sgc-host-");
+	const git = initFixtureRepo(dir);
 	git("config", "tag.gpgsign", "false");
-
-	git("config", "user.email", "alice@example.com");
-	git("config", "user.name", "Alice");
 	const filePath = join(dir, "page.md");
 	writeFileSync(filePath, "alpha line\nbeta line\n");
 	git("add", "page.md");
@@ -215,7 +206,7 @@ function createMultiAuthorRepo(remoteUrl: string | null): {
 
 	if (remoteUrl) git("remote", "add", "origin", remoteUrl);
 
-	return { dir, filePath };
+	return filePath;
 }
 
 const HOST_FIXTURES: ReadonlyArray<readonly [string, string | null]> = [
@@ -236,55 +227,41 @@ const EXPECTED = [
 ];
 
 for (const [label, remote] of HOST_FIXTURES) {
-	test(`contributorsForFile is identical regardless of remote: ${label}`, () => {
-		const { dir, filePath } = createMultiAuthorRepo(remote);
-		try {
-			const result = contributorsForFile(filePath, { onWarning: () => {} });
-			assert.deepEqual(
-				result,
-				EXPECTED,
-				`mismatch for ${label} (${remote ?? "<none>"})`,
-			);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+	test(`contributorsForFile is identical regardless of remote: ${label}`, (t) => {
+		const filePath = createMultiAuthorPage(t, remote);
+		const result = contributorsForFile(filePath, { onWarning: () => {} });
+		assert.deepEqual(
+			result,
+			EXPECTED,
+			`mismatch for ${label} (${remote ?? "<none>"})`,
+		);
 	});
 }
 
-test("contributorsForFile picks up .mailmap aliases (host-agnostic)", () => {
-	const dir = mkdtempSync(join(tmpdir(), "sgc-mailmap-"));
-	try {
-		const git = (...args: string[]) =>
-			spawnSync("git", args, gitTestSpawnOptions(dir));
+test("contributorsForFile picks up .mailmap aliases (host-agnostic)", (t) => {
+	const dir = temporaryDirectory(t, "sgc-mailmap-");
+	const git = initFixtureRepo(dir, "alice-old@example.com");
 
-		git("init", "-q", "-b", "main");
-		git("config", "commit.gpgsign", "false");
-		git("config", "user.email", "alice-old@example.com");
-		git("config", "user.name", "Alice");
+	const filePath = join(dir, "page.md");
+	writeFileSync(filePath, "one\n");
+	git("add", "page.md");
+	git("commit", "-q", "-m", "first commit under old email");
 
-		const filePath = join(dir, "page.md");
-		writeFileSync(filePath, "one\n");
-		git("add", "page.md");
-		git("commit", "-q", "-m", "first commit under old email");
+	git("config", "user.email", "alice@example.com");
+	writeFileSync(filePath, "one\ntwo\n");
+	git("add", "page.md");
+	git("commit", "-q", "-m", "second commit under new email");
 
-		git("config", "user.email", "alice@example.com");
-		writeFileSync(filePath, "one\ntwo\n");
-		git("add", "page.md");
-		git("commit", "-q", "-m", "second commit under new email");
+	writeFileSync(
+		join(dir, ".mailmap"),
+		"Alice <alice@example.com> <alice-old@example.com>\n",
+	);
 
-		writeFileSync(
-			join(dir, ".mailmap"),
-			"Alice <alice@example.com> <alice-old@example.com>\n",
-		);
-
-		const result = contributorsForFile(filePath, { onWarning: () => {} });
-		assert.equal(result.length, 1, "mailmap should collapse to one identity");
-		const head = expectDefined(result[0]);
-		assert.equal(head.email, "alice@example.com");
-		assert.equal(head.lines, 2);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
+	const result = contributorsForFile(filePath, { onWarning: () => {} });
+	assert.equal(result.length, 1, "mailmap should collapse to one identity");
+	const head = expectDefined(result[0]);
+	assert.equal(head.email, "alice@example.com");
+	assert.equal(head.lines, 2);
 });
 
 test("consoleWarnOnce: identical events log once across many calls", () => {
@@ -321,49 +298,33 @@ test("consoleWarnOnce: identical events log once across many calls", () => {
 	}
 });
 
-test("runBlameAsync produces identical porcelain to runBlame on the same fixture", async () => {
-	const { dir, filePath } = createMultiAuthorRepo(null);
-	try {
-		const sync = runBlame({ filePath, onWarning: () => {} });
-		const async = await runBlameAsync({ filePath, onWarning: () => {} });
-		assert.ok(sync, "sync runBlame returned null");
-		assert.ok(async, "async runBlameAsync returned null");
-		assert.equal(
-			async,
-			sync,
-			"sync and async outputs must match byte-for-byte",
-		);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
+test("runBlameAsync produces identical porcelain to runBlame on the same fixture", async (t) => {
+	const filePath = createMultiAuthorPage(t, null);
+	const sync = runBlame({ filePath, onWarning: () => {} });
+	const async = await runBlameAsync({ filePath, onWarning: () => {} });
+	assert.ok(sync, "sync runBlame returned null");
+	assert.ok(async, "async runBlameAsync returned null");
+	assert.equal(async, sync, "sync and async outputs must match byte-for-byte");
 });
 
-test("contributorsForFileAsync returns the same ranking as the sync variant", async () => {
-	const { dir, filePath } = createMultiAuthorRepo(null);
-	try {
-		const sync = contributorsForFile(filePath, { onWarning: () => {} });
-		const async = await contributorsForFileAsync(filePath, {
-			onWarning: () => {},
-		});
-		assert.deepEqual(async, sync);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
+test("contributorsForFileAsync returns the same ranking as the sync variant", async (t) => {
+	const filePath = createMultiAuthorPage(t, null);
+	const sync = contributorsForFile(filePath, { onWarning: () => {} });
+	const async = await contributorsForFileAsync(filePath, {
+		onWarning: () => {},
+	});
+	assert.deepEqual(async, sync);
 });
 
-test("runBlameAsync resolves to null without throwing when the file is outside any repo", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "sgc-async-"));
-	try {
-		const warnings: BlameWarning[] = [];
-		const result = await runBlameAsync({
-			filePath: join(dir, "doc.md"),
-			onWarning: (event) => warnings.push(event),
-		});
-		assert.equal(result, null);
-		assert.ok(warnings.some((e) => e.reason === "not-a-git-repo"));
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
+test("runBlameAsync resolves to null without throwing when the file is outside any repo", async (t) => {
+	const dir = temporaryDirectory(t, "sgc-async-");
+	const warnings: BlameWarning[] = [];
+	const result = await runBlameAsync({
+		filePath: join(dir, "doc.md"),
+		onWarning: (event) => warnings.push(event),
+	});
+	assert.equal(result, null);
+	assert.ok(warnings.some((e) => e.reason === "not-a-git-repo"));
 });
 
 test("rankContributors handles a Unicode-named author", () => {
@@ -385,4 +346,23 @@ filename docs/intro.md
 	const head = expectDefined(ranked[0]);
 	assert.equal(head.name, "山田太郎");
 	assert.equal(head.lines, 1);
+});
+
+test("parseBlamePorcelain supports 64-character Git object IDs and skips all-zero IDs", () => {
+	const sha = "ab".repeat(32);
+	const porcelain = sampleBlame
+		.replaceAll("abc1234", sha)
+		.replace("def4567", "0".repeat(64));
+	const lines = parseBlamePorcelain(porcelain);
+	assert.deepEqual(
+		lines.map((line) => line.sha),
+		[sha, sha],
+	);
+});
+
+test("rankContributors never interprets a negative limit as an offset from the end", () => {
+	assert.deepEqual(
+		rankContributors(parseBlamePorcelain(sampleBlame), { top: -1 }),
+		[],
+	);
 });

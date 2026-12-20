@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 permissions:
   contents: read
@@ -21,21 +21,28 @@ jobs:
       name: npm
       url: https://www.npmjs.com/package/starlight-git-contributors
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version-file: package.json
-          cache: pnpm
+          node-version: 26
+          package-manager-cache: false
           registry-url: https://registry.npmjs.org
 
+      - name: Check that the tag matches the package version
+        run: |
+          version=$(node -p "require('./packages/starlight-git-contributors/package.json').version")
+          test "$GITHUB_REF_NAME" = "v$version"
       - run: pnpm install --frozen-lockfile
+      - run: pnpm check:ci
       - run: pnpm typecheck
-      - run: pnpm --filter starlight-git-contributors test
+      - run: pnpm test
+      - run: pnpm test:integration
+      - run: pnpm build:docs
 
       - name: Publish
-        run: pnpm --filter starlight-git-contributors publish --no-git-checks --access public --provenance
+        run: pnpm --dir packages/starlight-git-contributors publish --no-git-checks --access public --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

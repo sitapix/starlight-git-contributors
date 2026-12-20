@@ -1,23 +1,63 @@
 ---
-title: starlight-git-contributors
-description: Per-page contributor lists for Starlight, built from local git blame.
+title: Getting started
+description: Show who wrote each Starlight page using local Git history.
 ---
 
-A [Starlight](https://starlight.astro.build) plugin that lists each page's contributors from local `git blame`. Works with GitHub, GitLab, Codeberg, Gitea, self-hosted, or no remote, without an API token or rate limit.
+import { Aside, LinkCard, TabItem, Tabs } from "@astrojs/starlight/components";
+import PageContributors from "starlight-git-contributors/PageContributors.astro";
 
-Every page on this site renders its own credit line at the bottom of the footer. The [Demo](./demo/) page shows the rendering variants up close.
+Show the people behind each page of your documentation. The plugin reads local
+`git blame` data and adds up to five names below Starlight’s page navigation.
+It works offline, with any Git host, and needs no API token.
+
+<div class="credit-example" data-pagefind-ignore>
+  <strong>Contributors to this page</strong>
+  <PageContributors />
+  <a href="./demo/">See more examples</a>
+</div>
+
+<style>{`
+  .credit-example {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem 1.25rem;
+    flex-wrap: wrap;
+    padding: 1rem 1.25rem;
+    border-inline-start: 3px solid var(--sl-color-accent);
+    background: var(--sl-color-bg-nav);
+    font-size: var(--sl-text-sm);
+  }
+  .credit-example > * { margin: 0; }
+  .credit-example > a { margin-inline-start: auto; }
+`}</style>
 
 ## Install
 
-```sh
-npm install starlight-git-contributors
-```
+Run one of these commands in the directory that contains your Starlight site.
 
-## Wire up
+<Tabs syncKey="package-manager">
+  <TabItem label="npm">
+    ```sh
+    npm install starlight-git-contributors
+    ```
+  </TabItem>
+  <TabItem label="pnpm">
+    ```sh
+    pnpm add starlight-git-contributors
+    ```
+  </TabItem>
+  <TabItem label="Yarn">
+    ```sh
+    yarn add starlight-git-contributors
+    ```
+  </TabItem>
+</Tabs>
 
-Add the plugin to `astro.config.mjs`:
+## Add the plugin
 
-```js
+Keep your existing settings and add the plugin to the `plugins` array in `astro.config.mjs`.
+
+```js title="astro.config.mjs" ins={3,9}
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import starlightGitContributors from 'starlight-git-contributors';
@@ -32,4 +72,21 @@ export default defineConfig({
 });
 ```
 
-The plugin registers a Footer override, so every page shows a credit line below its pagination cards.
+Run your dev server and visit a page that has been committed to Git.
+The plugin counts the lines each author still has on that page.
+It ignores uncommitted lines and whitespace-only changes, and follows file renames.
+
+<Aside type="tip" title="Building in CI?">
+  Fetch the full Git history. A shallow clone can credit one person for everyone’s work.
+  [Configure your checkout](./ci/).
+</Aside>
+
+## Compatibility
+
+This site uses Astro 7 and Starlight 0.43 with the default Sätteri Markdown processor.
+The plugin also supports existing Astro 6 sites using Starlight 0.39 or 0.40.
+Use a Node.js version supported by your Astro release and make sure Git is on your `PATH`.
+
+If you already have a custom footer, [add the component manually](./demo/#custom-footer).
+
+<LinkCard title="Configuration and API" href="./usage/" description="Limit the list, exclude bots, translate the label, or read contributor data from Node.js." />

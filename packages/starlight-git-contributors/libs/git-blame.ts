@@ -3,10 +3,10 @@ import {
 	spawn,
 	spawnSync,
 } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 import { getCached, setCached } from "./cache.ts";
+import { canonicalize, findRepoRoot, hasGit, isShallowRepo } from "./git.ts";
 
 export interface BlamedLine {
 	sha: string;
@@ -47,42 +47,15 @@ export type BlameWarningReason = BlameWarning["reason"];
 
 export type BlameWarningHandler = (event: BlameWarning) => void;
 
-const ZERO_SHA = "0000000000000000000000000000000000000000";
-
-/**
- * Run `git` with the given args and return trimmed stdout. Returns `null`
- * on non-zero exit or spawn failure (e.g., git not on PATH). Used by every
- * read-only git invocation in the package.
- */
-export function gitText(cwd: string, args: readonly string[]): string | null {
-	const r = spawnSync("git", args, { cwd, encoding: "utf8" });
-	if (r.status !== 0) return null;
-	return r.stdout.trim();
-}
-
-/**
- * Module-scoped dedup set. Astro re-renders components on every request in
- * dev mode and once per page in build mode. Without dedup, "git not found"
- * on a 200-page site fires 200 warnings.
- */
 const seenWarnings = new Set<string>();
 
-/**
- * Default warning handler: log once per unique event shape to stderr
- * with a `[starlight-git-contributors]` prefix. Override via `onWarning`
- * on `contributorsForFile` / `runBlame`; pass `onWarning: () => {}` to
- * silence.
- *
- * Dedup key is `JSON.stringify(event)`, so two `not-a-git-repo` events
- * for different files log twice, but a repeated `git-not-found` logs
- * once.
- */
-export const consoleWarnOnce: BlameWarningHandler = (event) => {
+/** Log each distinct warning once across page renders in this module. */
+export function consoleWarnOnce(event: BlameWarning): void {
 	const key = JSON.stringify(event);
 	if (seenWarnings.has(key)) return;
 	seenWarnings.add(key);
 	console.warn(`[starlight-git-contributors] ${formatBlameWarning(event)}`);
-};
+}
 
 function formatBlameWarning(event: BlameWarning): string {
 	switch (event.reason) {
@@ -103,7 +76,7 @@ function formatBlameWarning(event: BlameWarning): string {
  * Parse `git blame --line-porcelain` output. With `--line-porcelain`, the
  * full author/mail/time header is repeated for every blamed line, so we
  * emit one record per `\t`-prefixed content line using the most recent
- * header values. Uncommitted modifications (SHA = 40×'0', author = "Not
+ * header values. Uncommitted modifications (all-zero object ID, author = "Not
  * Committed Yet") are skipped; they aren't real contributions yet.
  */
 export function parseBlamePorcelain(porcelain: string): readonly BlamedLine[] {
@@ -117,13 +90,20 @@ export function parseBlamePorcelain(porcelain: string): readonly BlamedLine[] {
 
 	for (const line of porcelain.split("\n")) {
 		if (line.startsWith("\t")) {
-			if (sha && sha !== ZERO_SHA && author && author !== "Not Committed Yet") {
+			if (
+				sha &&
+				!/^0+$/.test(sha) &&
+				author &&
+				author !== "Not Committed Yet"
+			) {
 				result.push({ sha, author, email, timestamp });
 			}
 			continue;
 		}
 
-		const header = /^([0-9a-f]{7,40}) \d+ \d+(?: \d+)?$/.exec(line);
+		const header = /^([0-9a-f]{7,40}|[0-9a-f]{64}) \d+ \d+(?: \d+)?$/.exec(
+			line,
+		);
 		if (header?.[1]) {
 			sha = header[1];
 			author = "";
@@ -170,21 +150,10 @@ export interface BlameOptions {
 	follow?: boolean;
 	ignoreWhitespace?: boolean;
 	onWarning?: BlameWarningHandler;
-	/**
-	 * Pre-resolved canonical repo root, to skip the internal
-	 * `git rev-parse --show-toplevel` call. Callers that already know the
-	 * repo root (e.g., from a cache layer) should pass it through to avoid
-	 * a redundant subprocess. Explicit `undefined` is accepted so callers
-	 * may forward an optional value without a conditional spread.
-	 */
+	/** Pass a known repository root to skip discovery. */
 	repoRoot?: string | undefined;
 }
 
-/**
- * Internal: validate inputs and build the `git blame` argv. Returns
- * `null` (after firing the appropriate warning) for any precondition
- * failure. Shared by both `runBlame` (sync) and `runBlameAsync`.
- */
 interface BlameRequest {
 	repoRoot: string;
 	rel: string;
@@ -211,7 +180,7 @@ function prepareBlameRequest(options: BlameOptions): BlameRequest | null {
 	// `path.relative` from producing `../../../` traversal.
 	const absFile = canonicalize(resolve(options.filePath));
 	const rel = relative(repoRoot, absFile);
-	if (!rel || rel.startsWith("..")) {
+	if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
 		onWarning?.({
 			reason: "file-outside-repo",
 			filePath: options.filePath,
@@ -227,7 +196,7 @@ function prepareBlameRequest(options: BlameOptions): BlameRequest | null {
 	const args = ["blame", "--line-porcelain"];
 	if (options.follow !== false) args.push("--follow");
 	if (options.ignoreWhitespace !== false) args.push("-w");
-	args.push("--", rel);
+	args.push("--", rel.replaceAll(sep, "/"));
 
 	return { repoRoot, rel, args };
 }
@@ -294,22 +263,15 @@ function spawnGitText(
 	cwd: string,
 	args: readonly string[],
 ): Promise<SpawnResult> {
-	return new Promise((resolveP) => {
+	return new Promise((resolve) => {
 		let stdout = "";
 		let stderr = "";
-		let settled = false;
-		const settle = (r: SpawnResult) => {
-			if (settled) return;
-			settled = true;
-			resolveP(r);
-		};
-
 		let proc: ChildProcessWithoutNullStreams;
 		try {
 			proc = spawn("git", [...args], { cwd, windowsHide: true });
 		} catch (e) {
 			const message = e instanceof Error ? e.message : String(e);
-			settle({ status: "fail", code: null, stderr: message });
+			resolve({ status: "fail", code: null, stderr: message });
 			return;
 		}
 		proc.stdout.setEncoding("utf8");
@@ -321,10 +283,10 @@ function spawnGitText(
 			stderr += d;
 		});
 		proc.on("error", (e) =>
-			settle({ status: "fail", code: null, stderr: e.message }),
+			resolve({ status: "fail", code: null, stderr: e.message }),
 		);
-		proc.on("close", (code) => {
-			settle(
+		proc.once("close", (code) => {
+			resolve(
 				code === 0
 					? { status: "ok", stdout }
 					: { status: "fail", code, stderr: stderr.trim() },
@@ -333,157 +295,68 @@ function spawnGitText(
 	});
 }
 
-function canonicalize(p: string): string {
-	try {
-		return realpathSync(p);
-	} catch {
-		return p;
-	}
-}
-
-let gitProbe: boolean | null = null;
-function hasGit(): boolean {
-	if (gitProbe !== null) return gitProbe;
-	// `git --version` ignores cwd, but gitText() requires one. Pass the
-	// current process dir as a known-valid placeholder.
-	gitProbe = gitText(process.cwd(), ["--version"]) !== null;
-	return gitProbe;
-}
-
-const repoRootCache = new Map<string, string | null>();
-
-/**
- * Walk up from `from` looking for a `.git` entry (directory in a normal
- * clone, file in a worktree). Pure filesystem traversal saves one
- * `git rev-parse --show-toplevel` subprocess per unique starting dir.
- *
- * Limitation: doesn't honor `GIT_DIR` / `GIT_WORK_TREE` env overrides.
- * In practice, build-time tooling for docs sites doesn't set those.
- */
-function findRepoRoot(from: string): string | null {
-	const cached = repoRootCache.get(from);
-	if (cached !== undefined) return cached;
-
-	let dir: string;
-	try {
-		dir = canonicalize(resolve(from));
-	} catch {
-		repoRootCache.set(from, null);
-		return null;
-	}
-
-	while (true) {
-		if (existsSync(join(dir, ".git"))) {
-			repoRootCache.set(from, dir);
-			return dir;
-		}
-		const parent = dirname(dir);
-		if (parent === dir) break;
-		dir = parent;
-	}
-	repoRootCache.set(from, null);
-	return null;
-}
-
-/**
- * Detect whether the git repo containing `from` is a shallow clone. CI
- * runners (GitHub Actions, GitLab CI, Bitbucket Pipelines) shallow-clone
- * by default, which causes `git blame` to under-report authors.
- */
-export function isShallowRepo(from: string): boolean {
-	return gitText(from, ["rev-parse", "--is-shallow-repository"]) === "true";
-}
-
-/**
- * Public entrypoint used by `<PageContributors />`. Warnings default to
- * `consoleWarnOnce` so build operators see a single line per unique
- * problem instead of N lines per N pages. Pass `onWarning: () => {}` to
- * silence; pass your own handler to integrate with a logger.
- *
- * Set `cache: true` to persist the full ranking under `.git/info/` and
- * skip `git blame` on subsequent builds when neither HEAD nor `.mailmap`
- * changed for this file. The cache stores unfiltered rankings, so
- * `top`/`ignore` get re-applied on read and cache entries survive option
- * changes.
- */
 export type ContributorsForFileOptions = RankOptions & {
+	/** Defaults to {@link consoleWarnOnce}. Pass a no-op to silence warnings. */
 	onWarning?: BlameWarningHandler;
+	/** Cache unfiltered rankings so changes to `top` and `ignore` take effect on every read. */
 	cache?: boolean;
 };
 
-type CacheKey = { repoRoot: string; absFile: string };
+interface CacheLookup {
+	repoRoot: string;
+	absFile: string;
+	hit: RankedContributor[] | undefined;
+}
 
-/**
- * Resolve cache identity for `filePath`, and check for a hot cache entry.
- * Returned `hit` is the pre-filter ranking; callers slice/ignore via
- * `applyRankOptions`. `null` cache key means caching is disabled or the
- * file isn't in any repo we recognize.
- */
-function lookupCache(
-	filePath: string,
-	cache: boolean,
-): { key: CacheKey | null; hit: RankedContributor[] | undefined } {
-	if (!cache) return { key: null, hit: undefined };
+function lookupCache(filePath: string, cache: boolean): CacheLookup | null {
+	if (!cache) return null;
 	const repoRoot = findRepoRoot(dirname(filePath));
-	if (!repoRoot) return { key: null, hit: undefined };
+	if (!repoRoot) return null;
 	const absFile = canonicalize(resolve(filePath));
-	return { key: { repoRoot, absFile }, hit: getCached(repoRoot, absFile) };
+	return { repoRoot, absFile, hit: getCached(repoRoot, absFile) };
 }
 
 function finalizeBlame(
 	porcelain: string | null,
-	key: CacheKey | null,
+	lookup: CacheLookup | null,
 	rank: RankOptions,
 ): RankedContributor[] {
 	if (!porcelain) return [];
 	const full = rankContributors(parseBlamePorcelain(porcelain));
-	if (key) setCached(key.repoRoot, key.absFile, full);
+	if (lookup) setCached(lookup.repoRoot, lookup.absFile, full);
 	return applyRankOptions(full, rank);
 }
 
-/**
- * Public entrypoint used by `<PageContributors />`. Warnings default to
- * `consoleWarnOnce` so build operators see a single line per unique
- * problem instead of N lines per N pages. Pass `onWarning: () => {}` to
- * silence; pass your own handler to integrate with a logger.
- *
- * Set `cache: true` to persist the full ranking under `.git/info/` and
- * skip `git blame` on subsequent builds when neither HEAD nor `.mailmap`
- * changed for this file. The cache stores unfiltered rankings, so
- * `top`/`ignore` get re-applied on read and cache entries survive option
- * changes.
- */
+/** Rank the file’s contributors for `<PageContributors />`. */
 export function contributorsForFile(
 	filePath: string,
 	options: ContributorsForFileOptions = {},
 ): RankedContributor[] {
 	const { onWarning = consoleWarnOnce, cache = false, ...rank } = options;
-	const { key, hit } = lookupCache(filePath, cache);
-	if (hit) return applyRankOptions(hit, rank);
-	const porcelain = runBlame({ filePath, onWarning, repoRoot: key?.repoRoot });
-	return finalizeBlame(porcelain, key, rank);
+	const lookup = lookupCache(filePath, cache);
+	if (lookup?.hit) return applyRankOptions(lookup.hit, rank);
+	const porcelain = runBlame({
+		filePath,
+		onWarning,
+		repoRoot: lookup?.repoRoot,
+	});
+	return finalizeBlame(porcelain, lookup, rank);
 }
 
-/**
- * Async mirror of {@link contributorsForFile}. Use this in batch
- * pre-computation paths (e.g. the plugin's build-time prewarm) where
- * many files can be blamed in parallel. The cache layer is shared, so a
- * hot entry written here is read by the sync `contributorsForFile`
- * during page render.
- */
+/** Async variant of {@link contributorsForFile} sharing the same cache. */
 export async function contributorsForFileAsync(
 	filePath: string,
 	options: ContributorsForFileOptions = {},
 ): Promise<RankedContributor[]> {
 	const { onWarning = consoleWarnOnce, cache = false, ...rank } = options;
-	const { key, hit } = lookupCache(filePath, cache);
-	if (hit) return applyRankOptions(hit, rank);
+	const lookup = lookupCache(filePath, cache);
+	if (lookup?.hit) return applyRankOptions(lookup.hit, rank);
 	const porcelain = await runBlameAsync({
 		filePath,
 		onWarning,
-		repoRoot: key?.repoRoot,
+		repoRoot: lookup?.repoRoot,
 	});
-	return finalizeBlame(porcelain, key, rank);
+	return finalizeBlame(porcelain, lookup, rank);
 }
 
 function applyRankOptions(
@@ -496,6 +369,6 @@ function applyRankOptions(
 			!ignore.has(r.email.toLowerCase()) && !ignore.has(r.name.toLowerCase()),
 	);
 	return typeof options.top === "number"
-		? filtered.slice(0, options.top)
+		? filtered.slice(0, Math.max(0, options.top))
 		: filtered;
 }
